@@ -8775,6 +8775,28 @@ function claudinhoCat(c){
   if(v) return 'Só vídeo';
   return 'Sem serviço marcado';
 }
+const CLAUDINHO_PLANOS = [['mensal','Mensal',1],['trimestral','Trimestral',3],['semestral','Semestral',6],['anual','Anual',12],['teste','Teste',0],['cortesia','Cortesia',0]];
+const CLAUDINHO_PAGTO = ['Pix','Cartão','Boleto','Outro'];
+function claudinhoPlano(c){ return CLAUDINHO_PLANOS.find(p=>p[0]===c.plano) || null; }
+function claudinhoMensal(c){ const p=claudinhoPlano(c); return (p && p[2] && c.valor) ? Number(c.valor)/p[2] : 0; }
+function claudinhoAddMonths(iso, n){
+  const [y,m,d] = iso.split('-').map(Number);
+  const last = new Date(y, m-1+n+1, 0).getDate();
+  const dt = new Date(y, m-1+n, Math.min(d, last));
+  return dt.getFullYear()+'-'+String(dt.getMonth()+1).padStart(2,'0')+'-'+String(dt.getDate()).padStart(2,'0');
+}
+// situação do vencimento: null (sem cobrança), {k:'vencido'|'vencendo'|'emdia', dias, txt}
+function claudinhoVenc(c){
+  const p = claudinhoPlano(c);
+  if(!c.vencimento || !p || !p[2]) return null;
+  const [y,m,d] = c.vencimento.split('-').map(Number);
+  const hoje = new Date(); hoje.setHours(0,0,0,0);
+  const dias = Math.round((new Date(y,m-1,d) - hoje)/86400000);
+  if(dias < 0) return {k:'vencido', dias, txt:`Vencido há ${-dias} dia${dias===-1?'':'s'}`};
+  if(dias === 0) return {k:'vencendo', dias, txt:'Vence hoje'};
+  if(dias <= 5) return {k:'vencendo', dias, txt:`Vence em ${dias} dia${dias===1?'':'s'}`};
+  return {k:'emdia', dias, txt:`Vence ${fmtDate(c.vencimento)}`};
+}
 const CLAUDINHO_INICIAL = [
   {name:'Gabriel', chat:'Gabriel Objetivo Botafogo', tipo:'individual', notes:'Diretor do Objetivo Botafogo. Peças dele passam antes pelo editor.'},
   {name:'Nathalia e Alana', chat:'SMK Agency | Social Media', tipo:'grupo', notes:'Grupo interno da agência.'},
@@ -8787,10 +8809,13 @@ function renderClaudinho(el){
   const ativos = all.filter(c=>c.active);
   const f = claudinhoFilter;
   const list = all.filter(c=>
-    (f.status==='todos' || (f.status==='ativos' ? c.active : !c.active)) &&
+    (f.status==='todos' || (f.status==='ativos' ? c.active : f.status==='inativos' ? !c.active : (c.active && ['vencido','vencendo'].includes(claudinhoVenc(c)?.k)))) &&
     (f.tipo==='todos' || c.tipo===f.tipo) &&
     (f.cat==='todas' || claudinhoCat(c)===f.cat)
   ).sort((a,b)=>(b.active-a.active) || (a.name||'').localeCompare(b.name||''));
+  const receitaMes = ativos.reduce((t,c)=>t+claudinhoMensal(c),0);
+  const vencidos = ativos.filter(c=>claudinhoVenc(c)?.k==='vencido');
+  const vencendo = ativos.filter(c=>claudinhoVenc(c)?.k==='vencendo');
   const catCounts = CLAUDINHO_CATS.map(k=>[k, ativos.filter(c=>claudinhoCat(c)===k).length]).filter(([k,n])=>n>0);
   const sel = (id, cur, opts) => `<select id="${id}" class="btn small" style="width:auto;flex:0 0 auto;padding:5px 8px;">${opts.map(([v,l])=>`<option value="${v}" ${cur===v?'selected':''}>${l}</option>`).join('')}</select>`;
   el.innerHTML = `
@@ -8799,13 +8824,15 @@ function renderClaudinho(el){
       ${kpiCardHTML({icon:'briefcase', color:'#5B8CFF', label:'Em grupo', value:ativos.filter(c=>c.tipo==='grupo').length, count:ativos.filter(c=>c.tipo==='grupo').length})}
       ${kpiCardHTML({icon:'user', color:'#E0A62D', label:'Individuais', value:ativos.filter(c=>c.tipo!=='grupo').length, count:ativos.filter(c=>c.tipo!=='grupo').length})}
       ${kpiCardHTML({icon:'clock', color:'#8C93A3', label:'Inativos', value:all.length-ativos.length, count:all.length-ativos.length})}
+      ${kpiCardHTML({icon:'dollar', color:'#1FA97C', label:'Receita mensal', value:fmtMoney(receitaMes), count:receitaMes, fmt:'money', sub:'planos ativos, proporcional ao mês'})}
+      ${kpiCardHTML({icon:'alert', color:'#E0553D', label:'Vencidos', value:vencidos.length, valueClass:vencidos.length?'neg':'', count:vencidos.length, sub:vencendo.length?`${vencendo.length} vencendo em até 5 dias`:''})}
     </div>
     ${catCounts.length?`<div class="section-title" style="margin-top:0;">Ativos por serviço <span class="hint">o que cada um usa do Claudinho</span></div>
     <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:22px;">${catCounts.map(([k,n])=>`<button class="btn small ${f.cat===k?'primary':''}" data-cl-cat="${escapeHTML(k)}">${escapeHTML(k)} · <b>${n}</b></button>`).join('')}</div>`:''}
     <div class="filter-bar">
       <button class="btn primary small" id="clAddBtn">+ Novo atendimento</button>
       ${all.length===0?`<button class="btn small" id="clImportBtn">Importar lista inicial</button>`:''}
-      ${sel('clFStatus', f.status, [['ativos','Ativos'],['inativos','Inativos'],['todos','Todos']])}
+      ${sel('clFStatus', f.status, [['ativos','Ativos'],['cobrar','Vencidos e vencendo'],['inativos','Inativos'],['todos','Todos']])}
       ${sel('clFTipo', f.tipo, [['todos','Grupo e individual'],['grupo','Só grupos'],['individual','Só individuais']])}
       ${sel('clFCat', f.cat, [['todas','Todos os serviços'], ...CLAUDINHO_CATS.map(k=>[k,k])])}
     </div>
@@ -8817,9 +8844,12 @@ function renderClaudinho(el){
         </div>
         <div class="crow"><span class="l">Tipo</span><span class="v" style="font-family:inherit;">${c.tipo==='grupo'?'👥 Grupo':'👤 Individual'}</span></div>
         <div class="crow"><span class="l">Serviço</span><span class="v" style="font-family:inherit;">${escapeHTML(claudinhoCat(c))}</span></div>
+        ${claudinhoPlano(c)?`<div class="crow"><span class="l">Plano</span><span class="v" style="font-family:inherit;">${claudinhoPlano(c)[1]}${c.valor?` · ${fmtMoney(Number(c.valor))}`:''}</span></div>`:''}
+        ${(v=>v?`<div class="crow"><span class="l">Vencimento</span><span class="badge ${v.k==='vencido'?'red':v.k==='vencendo'?'amber':'green'}">${v.txt}</span></div>`:'')(claudinhoVenc(c))}
         ${c.notes?`<div style="font-size:11.5px;color:var(--text-faint);margin-top:8px;">${escapeHTML(c.notes)}</div>`:''}
         <div style="display:flex;gap:6px;margin-top:12px;">
           <button class="btn small" data-cl-toggle="${c.id}">${c.active?'Desativar':'Ativar'}</button>
+          ${claudinhoVenc(c)?`<button class="btn small" data-cl-pago="${c.id}" title="Registra o pagamento e passa o vencimento para o próximo período">✓ Pago</button>`:''}
           <button class="btn small ghost" data-cl-edit="${c.id}">Editar</button>
         </div>
       </div>`).join('') : `<div class="empty" style="grid-column:1/-1;">${all.length?'Nenhum atendimento com esses filtros.':'Nenhum atendimento cadastrado ainda. Use “Importar lista inicial” ou “+ Novo atendimento”.'}</div>`}
@@ -8840,12 +8870,22 @@ function renderClaudinho(el){
     const c = state.claudinho_contacts.find(x=>x.id===b.dataset.clToggle); if(!c) return;
     c.active = !c.active; saveState(state); rerender();
   }));
+  el.querySelectorAll('[data-cl-pago]').forEach(b=>b.addEventListener('click', e=>{
+    e.stopPropagation();
+    const c = state.claudinho_contacts.find(x=>x.id===b.dataset.clPago); const p = c && claudinhoPlano(c); if(!p || !c.vencimento) return;
+    const prox = claudinhoAddMonths(c.vencimento, p[2]);
+    if(!confirm(`Registrar o pagamento de ${c.name}${c.valor?` (${fmtMoney(Number(c.valor))})`:''}? O próximo vencimento passa para ${fmtDate(prox)}.`)) return;
+    if(!c.pagamentos) c.pagamentos = [];
+    c.pagamentos.push({venc:c.vencimento, valor:Number(c.valor)||0, pago_em:new Date().toISOString()});
+    c.vencimento = prox; c.updated_at = new Date().toISOString();
+    saveState(state); rerender();
+  }));
   el.querySelectorAll('[data-cl-edit]').forEach(b=>b.addEventListener('click', e=>{ e.stopPropagation(); openClaudinhoModal(b.dataset.clEdit); }));
   el.querySelectorAll('[data-cl-id]').forEach(card=>card.addEventListener('click', ()=>openClaudinhoModal(card.dataset.clId)));
 }
 function openClaudinhoModal(id){
   const existing = id ? state.claudinho_contacts.find(c=>c.id===id) : null;
-  const c = existing || {name:'', chat:'', phone:'', tipo:'individual', active:true, video:false, arte:false, social:false, notes:''};
+  const c = existing || {name:'', chat:'', phone:'', tipo:'individual', active:true, video:false, arte:false, social:false, notes:'', plano:'', valor:'', vencimento:'', inicio:'', pagamento:''};
   document.getElementById('itemModalTitle').textContent = existing ? 'Editar atendimento' : 'Novo atendimento do Claudinho';
   document.getElementById('itemModalBody').innerHTML = `
     <div class="field"><label>Nome</label><input type="text" id="cl_name" value="${escapeHTML(c.name)}" placeholder="Ex.: Gabriel"></div>
@@ -8858,6 +8898,13 @@ function openClaudinhoModal(id){
         <label style="display:flex;gap:6px;align-items:center;margin:0;"><input type="checkbox" id="cl_arte" ${c.arte?'checked':''}> Arte</label>
         <label style="display:flex;gap:6px;align-items:center;margin:0;"><input type="checkbox" id="cl_video" ${c.video?'checked':''}> Vídeo</label>
       </div>
+    </div>
+    <div style="display:grid;grid-template-columns:1fr 1fr;gap:0 12px;">
+      <div class="field"><label>Plano</label><select id="cl_plano"><option value="">Sem plano</option>${CLAUDINHO_PLANOS.map(p=>`<option value="${p[0]}" ${c.plano===p[0]?'selected':''}>${p[1]}</option>`).join('')}</select></div>
+      <div class="field"><label>Valor do plano (R$)</label><input type="number" id="cl_valor" min="0" step="0.01" value="${c.valor===''||c.valor==null?'':Number(c.valor)}" placeholder="Ex.: 297"></div>
+      <div class="field"><label>Próximo vencimento</label><input type="date" id="cl_venc" value="${escapeHTML(c.vencimento||'')}"></div>
+      <div class="field"><label>Forma de pagamento</label><select id="cl_pagto"><option value="">—</option>${CLAUDINHO_PAGTO.map(x=>`<option ${c.pagamento===x?'selected':''}>${x}</option>`).join('')}</select></div>
+      <div class="field"><label>Início da assinatura</label><input type="date" id="cl_inicio" value="${escapeHTML(c.inicio||'')}"></div>
     </div>
     <label class="sound-opt"><input type="checkbox" id="cl_active" ${c.active?'checked':''}> Atendimento ativo</label>
     <div class="field" style="margin-top:14px;"><label>Observações</label><textarea id="cl_notes" rows="3">${escapeHTML(c.notes)}</textarea></div>
@@ -8878,6 +8925,11 @@ function openClaudinhoModal(id){
       video: document.getElementById('cl_video').checked,
       active: document.getElementById('cl_active').checked,
       notes: document.getElementById('cl_notes').value.trim(),
+      plano: document.getElementById('cl_plano').value,
+      valor: document.getElementById('cl_valor').value==='' ? '' : Math.max(0, Number(document.getElementById('cl_valor').value)||0),
+      vencimento: document.getElementById('cl_venc').value,
+      pagamento: document.getElementById('cl_pagto').value,
+      inicio: document.getElementById('cl_inicio').value,
     };
     if(!state.claudinho_contacts) state.claudinho_contacts = [];
     if(existing) Object.assign(existing, data, {updated_at:new Date().toISOString()});
